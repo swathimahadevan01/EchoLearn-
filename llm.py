@@ -44,14 +44,14 @@ def _parse_json(text):
 
 
 _GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
-_auto_model = None  # cached so we only ask Google once per app start
+_models_cache = None  # list of usable models, newest first (asked from Google once per app start)
 
 
-def _pick_gemini_model(key, timeout):
-    """Ask Google which models this key can use and pick a stable Flash model."""
-    global _auto_model
-    if _auto_model:
-        return _auto_model
+def _gemini_models(key, timeout):
+    """Ask Google which models this key can use; return stable Flash models, newest first."""
+    global _models_cache
+    if _models_cache:
+        return _models_cache
     r = requests.get(f"{_GEMINI_BASE}/models?pageSize=200", headers={"x-goog-api-key": key}, timeout=timeout)
     r.raise_for_status()
     skip = ("lite", "preview", "exp", "image", "tts", "audio", "live", "embed", "robotics", "computer", "vision")
@@ -65,8 +65,8 @@ def _pick_gemini_model(key, timeout):
             ok.append((version, name))
     if not ok:
         raise RuntimeError("No usable Gemini Flash model found for this API key.")
-    _auto_model = max(ok)[1]
-    return _auto_model
+    _models_cache = [name for _, name in sorted(ok, reverse=True)]
+    return _models_cache
 
 
 def _gemini_call(model, system, user, key, timeout):
@@ -80,15 +80,26 @@ def _gemini_call(model, system, user, key, timeout):
 
 
 def _gemini(system, user, timeout):
+    """Try models newest-first. Busy errors (429/5xx) are retried once, then the next model is used."""
+    import time
+
     key = _secret("GEMINI_API_KEY")
-    model = _secret("GEMINI_MODEL") or _pick_gemini_model(key, timeout)
-    r = _gemini_call(model, system, user, key, timeout)
-    if r.status_code == 404:  # chosen model not available: look for another one
-        global _auto_model
-        _auto_model = None
-        r = _gemini_call(_pick_gemini_model(key, timeout), system, user, key, timeout)
-    r.raise_for_status()
-    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    forced = _secret("GEMINI_MODEL")
+    models = ([forced] if forced else []) + _gemini_models(key, timeout)[:3]
+    models = list(dict.fromkeys(models))  # remove duplicates, keep order
+    last = None
+    for model in models:
+        for attempt in range(2):
+            r = _gemini_call(model, system, user, key, timeout)
+            if r.status_code == 200:
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            last = r
+            if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(3)
+                continue
+            break  # 404 / 400 / still busy: go to the next model
+    last.raise_for_status()
+    raise RuntimeError("Gemini did not return a usable answer.")
 
 
 def _anthropic(system, user, timeout):
