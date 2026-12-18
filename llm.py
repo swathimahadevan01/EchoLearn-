@@ -43,15 +43,50 @@ def _parse_json(text):
         raise
 
 
-def _gemini(system, user, timeout):
-    model = _secret("GEMINI_MODEL", "gemini-2.0-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_auto_model = None  # cached so we only ask Google once per app start
+
+
+def _pick_gemini_model(key, timeout):
+    """Ask Google which models this key can use and pick a stable Flash model."""
+    global _auto_model
+    if _auto_model:
+        return _auto_model
+    r = requests.get(f"{_GEMINI_BASE}/models?pageSize=200", headers={"x-goog-api-key": key}, timeout=timeout)
+    r.raise_for_status()
+    skip = ("lite", "preview", "exp", "image", "tts", "audio", "live", "embed", "robotics", "computer", "vision")
+    ok = []
+    for m in r.json().get("models", []):
+        name = m["name"].split("/")[-1]
+        if "generateContent" not in m.get("supportedGenerationMethods", []):
+            continue
+        if name.startswith("gemini") and "flash" in name and not any(s in name for s in skip):
+            version = tuple(int(x) for x in re.findall(r"\d+", name.split("flash")[0])) or (0,)
+            ok.append((version, name))
+    if not ok:
+        raise RuntimeError("No usable Gemini Flash model found for this API key.")
+    _auto_model = max(ok)[1]
+    return _auto_model
+
+
+def _gemini_call(model, system, user, key, timeout):
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
     }
-    r = requests.post(url, headers={"x-goog-api-key": _secret("GEMINI_API_KEY")}, json=body, timeout=timeout)
+    return requests.post(f"{_GEMINI_BASE}/models/{model}:generateContent",
+                         headers={"x-goog-api-key": key}, json=body, timeout=timeout)
+
+
+def _gemini(system, user, timeout):
+    key = _secret("GEMINI_API_KEY")
+    model = _secret("GEMINI_MODEL") or _pick_gemini_model(key, timeout)
+    r = _gemini_call(model, system, user, key, timeout)
+    if r.status_code == 404:  # chosen model not available: look for another one
+        global _auto_model
+        _auto_model = None
+        r = _gemini_call(_pick_gemini_model(key, timeout), system, user, key, timeout)
     r.raise_for_status()
     return r.json()["candidates"][0]["content"]["parts"][0]["text"]
 
