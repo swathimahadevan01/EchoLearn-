@@ -1,0 +1,15 @@
+Computer networks connect computers so they can share data. Each computer on a network
+has an address called an IP address, which works like a house address. When you send a
+message, it is broken into small pieces called packets. Each packet carries the sender's
+address, the receiver's address and a part of the message.
+
+A router is a device that reads the address on each packet and decides which way to send
+it next. Packets may take different routes and can arrive in a different order. The
+receiving computer uses the protocol called TCP to put the packets back in the correct
+order and to ask for any lost packet again. Because of this, the message arrives complete
+even if the network is busy.
+
+A protocol is a set of rules that computers follow to talk to each other. HTTP is the
+protocol that web browsers use to request web pages. DNS is a service that changes a
+website name such as example.com into its IP address, so that people do not have to
+remember numbers.
