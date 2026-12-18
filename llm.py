@@ -80,26 +80,42 @@ def _gemini_call(model, system, user, key, timeout):
 
 
 def _gemini(system, user, timeout):
-    """Try models newest-first. Busy errors (429/5xx) are retried once, then the next model is used."""
+    """Try models newest-first. Busy or stuck calls are retried once, then the next model is used.
+
+    Each call waits at most 40 seconds and the whole attempt stops after about 110 seconds,
+    so the student sees a clear message instead of a long freeze.
+    """
     import time
 
     key = _secret("GEMINI_API_KEY")
     forced = _secret("GEMINI_MODEL")
-    models = ([forced] if forced else []) + _gemini_models(key, timeout)[:3]
+    models = ([forced] if forced else []) + _gemini_models(key, 30)[:3]
     models = list(dict.fromkeys(models))  # remove duplicates, keep order
-    last = None
+    per_call = min(timeout, 40)
+    deadline = time.monotonic() + 110
+    last_response, last_error = None, None
     for model in models:
         for attempt in range(2):
-            r = _gemini_call(model, system, user, key, timeout)
+            if time.monotonic() > deadline:
+                break
+            try:
+                r = _gemini_call(model, system, user, key, per_call)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                last_error = e  # stuck or dropped: retry once, then next model
+                continue
             if r.status_code == 200:
                 return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            last = r
+            last_response = r
             if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                 time.sleep(3)
                 continue
             break  # 404 / 400 / still busy: go to the next model
-    last.raise_for_status()
-    raise RuntimeError("Gemini did not return a usable answer.")
+    if last_response is not None:
+        last_response.raise_for_status()
+    raise RuntimeError(
+        "Google's AI service is slow or busy right now. Please wait a minute and press the button again."
+        + (f" ({type(last_error).__name__})" if last_error else "")
+    )
 
 
 def _anthropic(system, user, timeout):
